@@ -24,6 +24,7 @@ let activeMagnet = null;
 let dragOffsetX = 0;
 let dragOffsetY = 0;
 
+let electroBtn, powerBtn;
 let addBtn, delBtn, flipBtn, physBtn, gravBtn, railBtn, presetBtn, pulseBtn, uiBtn, levelsBtn;
 let strDownBtn, strUpBtn, pinBtn, angleBox, trackBtn;
 let isEditingAngle = false;
@@ -73,6 +74,7 @@ function setup() {
 
     // Top row UI Buttons (positions are filled in by layoutUI)
     addBtn    = { w: 62,  h: 28, label: "+ Add" };
+    electroBtn = { w: 92, h: 28, label: "+ Electro" };
     delBtn    = { w: 62,  h: 28, label: "Delete" };
     flipBtn   = { w: 66,  h: 28, label: "Flip (F)" };
     physBtn   = { w: 94,  h: 28, label: "Physics: OFF" };
@@ -88,6 +90,7 @@ function setup() {
     strLabel   = { w: 94,  h: 26 };
     strUpBtn   = { w: 28,  h: 26, label: "+" };
     pinBtn     = { w: 86,  h: 26, label: "Pin (L)" };
+    powerBtn   = { w: 110, h: 26, label: "Power (E)" };
     trackBtn   = { w: 142, h: 26, label: FIELD_LABELS[0] };
     angleBox   = { w: 112, h: 26 };
 
@@ -124,12 +127,12 @@ function layoutUI() {
         return y;
     };
 
-    let top = [addBtn, delBtn, flipBtn, physBtn, gravBtn, railBtn, presetBtn, pulseBtn, levelsBtn];
+    let top = [addBtn, electroBtn, delBtn, flipBtn, physBtn, gravBtn, railBtn, presetBtn, pulseBtn, levelsBtn];
     top.forEach(b => b.gap = 6);
     let lastTopY = flow(top, 12, 34, uiBtn.x - 8);
 
-    let second = [strDownBtn, strLabel, strUpBtn, pinBtn, angleBox, trackBtn];
-    strDownBtn.gap = 4; strLabel.gap = 4; strUpBtn.gap = 8; pinBtn.gap = 8; angleBox.gap = 8; trackBtn.gap = 8;
+    let second = [strDownBtn, strLabel, strUpBtn, pinBtn, powerBtn, angleBox, trackBtn];
+    strDownBtn.gap = 4; strLabel.gap = 4; strUpBtn.gap = 8; pinBtn.gap = 8; powerBtn.gap = 8; angleBox.gap = 8; trackBtn.gap = 8;
     let lastY = flow(second, lastTopY + 34, 32, width - 12);
 
     uiBottom = lastY + 26;
@@ -559,6 +562,8 @@ class BarMagnet {
         this.width = w;
         this.height = h;
         this.angle = ((angle % 360) + 360) % 360;
+        this.electro = false;   // an electromagnet: only magnetic while powered
+        this.on = true;
         this.strength = 100;
         this.pinned = false;
         this.isTrack = false;   // part of the maglev guideway
@@ -569,6 +574,15 @@ class BarMagnet {
         this.vAngle = 0;
 
         this.updatePolePositions();
+    }
+
+    // What the physics and field lines feel: nothing while the power is off.
+    // `rated` is the strength the magnet is set to.
+    get strength() { return this.on ? this.rated : 0; }
+    set strength(v) { this.rated = v; }
+
+    togglePower() {
+        if (this.electro) { this.on = !this.on; }
     }
 
     draw(isSelected, showHandle, showSelection) {
@@ -604,18 +618,26 @@ class BarMagnet {
         }
 
         // North & South poles
-        fill(200, 20, 20);
-        rect(-w, -h, this.width, h);
-        fill(20, 20, 200);
-        rect(-w, 0, this.width, h);
+        if (this.electro) {
+            this.drawElectroBody(w, h);
+        } else {
+            fill(200, 20, 20);
+            rect(-w, -h, this.width, h);
+            fill(20, 20, 200);
+            rect(-w, 0, this.width, h);
+        }
 
-        // Labels
+        // Labels (an unpowered electromagnet has no poles)
         noStroke();
         textSize(min(22, this.height * 0.45));
         textAlign(CENTER, CENTER);
         fill(255, 255, 255);
-        text("N", 0, -this.height / 4);
-        text("S", 0, this.height / 4);
+        if (this.on) {
+            let inset = this.electro ? h - this.height * 0.11 : this.height / 4;
+            if (this.electro) { textSize(min(16, this.height * 0.18)); }
+            text("N", 0, -inset);
+            text("S", 0, inset);
+        }
 
         // Pin / Lock indicator badge
         if (this.pinned && showSelection && (!this.isTrack || isSelected)) {
@@ -629,6 +651,30 @@ class BarMagnet {
         }
 
         pop();
+    }
+
+    // An iron core wound with copper wire; the core's ends light up as poles when powered.
+    drawElectroBody(w, h) {
+        let cap = this.height * 0.22;
+        if (this.on) { fill(200, 20, 20); } else { fill(125, 130, 140); }
+        rect(-w, -h, this.width, cap);
+        if (this.on) { fill(20, 20, 200); } else { fill(125, 130, 140); }
+        rect(-w, h - cap, this.width, cap);
+
+        fill(90, 95, 105);
+        rect(-w * 0.55, -h + cap, this.width * 0.55, this.height - 2 * cap);
+        let turns = 7;
+        let step = (this.height - 2 * cap) / turns;
+        stroke(this.on ? color(235, 140, 50) : color(160, 105, 65));
+        strokeWeight(step * 0.55);
+        for (let i = 0; i < turns; i++) {
+            let y = -h + cap + (i + 0.3) * step;
+            line(-w * 0.82, y, w * 0.82, y + step * 0.4);
+        }
+        // power lamp
+        noStroke();
+        if (this.on) { fill(120, 255, 90); } else { fill(70, 70, 70); }
+        ellipse(0, 0, 9, 9);
     }
 
     updatePolePositions() {
@@ -662,7 +708,7 @@ class BarMagnet {
     }
 
     changeStrength(delta) {
-        this.strength = constrain(this.strength + delta, 20, 400);
+        this.rated = constrain(this.rated + delta, 20, 400);
     }
 
     getHandlePos() {
@@ -949,7 +995,8 @@ function rebuildFieldLines(magnets) {
 }
 
 function drawFieldLines(magnets) {
-    if (magnets.length === 0 || fieldMode === 2) { return; }
+    magnets = magnets.filter(m => m.strength > 0);
+    if (fieldMode === 2) { return; }
 
     let key = fieldSignature(magnets);
     if (key !== fieldKey) {
@@ -1131,6 +1178,15 @@ function toggleUI() {
     }
 }
 
+function addElectromagnet() {
+    let offset = (magnets.length % 5) * 15;
+    let m = new BarMagnet(width / 2 + offset, height / 2 + offset, 46, 110, 270);
+    m.electro = true;
+    m.strength = 200;
+    magnets.push(m);
+    activeMagnet = m;
+}
+
 function deleteSelectedMagnet() {
     if (!activeMagnet || magnets.length === 0) { return; }
     let idx = magnets.indexOf(activeMagnet);
@@ -1176,6 +1232,7 @@ function draw() {
     if (!showUI) { return; }
 
     drawButton(addBtn,    color(255, 255, 255));
+    drawButton(electroBtn, color(255, 220, 185));
     drawButton(delBtn,    color(255, 225, 225));
     drawButton(flipBtn,   color(225, 240, 255));
     drawButton(physBtn,   physicsEnabled ? color(190, 250, 200) : color(240, 240, 240));
@@ -1195,7 +1252,7 @@ function draw() {
     fill(20, 20, 20);
     textSize(11.5);
     textAlign(CENTER, CENTER);
-    let strText = activeMagnet ? "Strength: " + activeMagnet.strength : "No Selection";
+    let strText = activeMagnet ? "Strength: " + activeMagnet.rated : "No Selection";
     text(strText, strLabel.x + strLabel.w / 2, strLabel.y + strLabel.h / 2);
 
     trackBtn.label = FIELD_LABELS[fieldMode];
@@ -1204,6 +1261,10 @@ function draw() {
     let isPinned = activeMagnet && activeMagnet.pinned;
     pinBtn.label = isPinned ? "Pinned (L)" : "Pin (L)";
     drawButton(pinBtn, isPinned ? color(255, 235, 160) : color(245, 245, 245));
+
+    let electro = activeMagnet && activeMagnet.electro;
+    powerBtn.label = !electro ? "Power (E)" : activeMagnet.on ? "Power: ON (E)" : "Power: OFF (E)";
+    drawButton(powerBtn, !electro ? color(225, 225, 225) : activeMagnet.on ? color(190, 250, 200) : color(255, 210, 210));
 
     stroke(isEditingAngle ? color(30, 120, 255) : color(40, 40, 40));
     strokeWeight(isEditingAngle ? 2 : 1.2);
@@ -1248,6 +1309,14 @@ function mousePressed() {
             let newMag = new BarMagnet(width / 2 + offset, height / 2 + offset, 40, 100, 270);
             magnets.push(newMag);
             activeMagnet = newMag;
+            return;
+        }
+        if (isOverBtn(electroBtn)) {
+            addElectromagnet();
+            return;
+        }
+        if (isOverBtn(powerBtn)) {
+            if (activeMagnet) { activeMagnet.togglePower(); }
             return;
         }
         if (isOverBtn(delBtn)) {
@@ -1405,6 +1474,8 @@ function keyPressed() {
         activeMagnet.changeStrength(-20);
     } else if (key === 'f' || key === 'F') {
         activeMagnet.flipPolarity();
+    } else if (key === 'e' || key === 'E') {
+        activeMagnet.togglePower();
     } else if (key === 'l' || key === 'L') {
         activeMagnet.togglePin();
     } else if (keyCode === BACKSPACE || keyCode === DELETE) {
@@ -1458,7 +1529,7 @@ function saveBestTimes() {
 // With no network (or on a host that blocks outside requests) the game works as before
 // and the board says it's unavailable.
 const LB_API = "https://maglev-leaderboard.vivianwen208.workers.dev";
-const LB_SITE = "";   // address of the page that can reach the leaderboard (shown if this host can't)
+const LB_SITE = "harryli1371.github.io/maglev-parkour";   // address of the page that can reach the leaderboard (shown if this host can't)
 const LB = { status: "connecting", name: "", pid: "", boards: {}, synced: {}, started: false, level: 0,
              input: null, inputShown: false, lastFetch: 0, queue: Promise.resolve() };
 try { LB.name = lbCleanName(localStorage.getItem("maglevName") || ""); } catch (e) { }
@@ -1539,6 +1610,26 @@ function openLeaderboard(i) {
     LV = null;
     LB.level = i;
     lbFetchBoard(i);
+}
+
+function lbShowLink(show, y) {
+    if (!LB.link) {
+        LB.link = createA("https://" + LB_SITE, "Play at " + LB_SITE + " to use the leaderboard.", "_blank");
+        LB.link.attribute("rel", "noopener");
+        LB.link.style("font", "12.5px sans-serif");
+        LB.link.style("color", "#1d5fd0");
+        LB.link.style("text-decoration", "underline");
+        LB.link.style("text-align", "center");
+        LB.link.style("width", "560px");
+        LB.link.hide();
+    }
+    if (show) {
+        LB.link.position(width / 2 - 280, y);
+        if (!LB.linkShown) { LB.link.show(); LB.linkShown = true; }
+    } else if (LB.linkShown) {
+        LB.link.hide();
+        LB.linkShown = false;
+    }
 }
 
 function lbShowInput(show, x, y, w) {
@@ -1640,9 +1731,10 @@ function drawLeaderboard() {
     textSize(12.5);
     fill(70, 80, 100);
     const bd = LB.boards[lbKey(LB.level)];
-    let note = LB.status === "offline" && LB_SITE ? "Play at " + LB_SITE + " to use the leaderboard." :
-               bd ? bd.n + " player" + (bd.n === 1 ? "" : "s") + " on this level" : "";
+    const linkNote = LB.status === "offline" && !!LB_SITE;
+    let note = linkNote ? "" : bd ? bd.n + " player" + (bd.n === 1 ? "" : "s") + " on this level" : "";
     text(note, width / 2, y + 8);
+    lbShowLink(linkNote, y - 2);
     y += 26;
 
     const canName = LB.status === "ready";
@@ -1787,295 +1879,316 @@ const LEVELS = [
         }
     },
     {
-        name: "Magnet Master", rev: 2, finish: 7900,
+        name: "Magnet Master", rev: 3, finish: 7900,
         build(b) {
             b.sign(300, -200, "Six down, nine to go: no more hints");
             b.track(0, 700);
             b.track(700, 804, 0, "spring");
             b.track(804, 900);
-            b.track(1000, 1260, -320);
-            b.repeller(1130, -640);
-            b.track(1560, 1800, -320);
+            b.track(1000, 1240, -320);
+            b.repeller(1120, -640);
+            b.track(1580, 1800, -320);
             b.checkpoint(1600);
-            b.lift(2080, 2236, -200, 100, 140, 0);
-            b.lift(2480, 2636, -200, 100, 140, 70);
-            b.track(2900, 3100, -200);
+            b.lift(2080, 2236, -200, 110, 125, 0);
+            b.lift(2500, 2656, -200, 110, 125, 62);
+            b.track(2950, 3100, -200);
             b.track(3100, 3360, -200, "flip");
-            b.track(3360, 3600, -200);
+            b.track(3360, 3540, -200);
             b.checkpoint(3400);
-            b.track(3600, 3860, -200, "boost");
-            b.track(4400, 5000, -200);
+            b.track(3540, 3800, -200, "boost");
+            b.track(4340, 4900, -200);
             b.checkpoint(4600);
-            b.track(5000, 5900, 0);
-            b.wall(5150, 44, 110, 0);
+            b.track(4900, 5900, 0);
+            b.wall(5100, 44, 140, 0);
             b.checkpoint(5300);
-            b.ceiling(5450, 5800, -190);
+            b.ceiling(5450, 5800, -185);
             b.track(5900, 6160, 0, "flip");
-            b.track(6160, 6400);
-            b.track(6400, 6660, 0, "flip");
-            b.track(6660, 6900);
+            b.track(6160, 6330);
+            b.track(6330, 6590, 0, "flip");
+            b.track(6590, 6800);
             b.checkpoint(6700);
-            b.track(6900, 8200);
-            b.wall(7200, 44, 130, 0);
-            b.wall(7600, 44, 130, 0);
+            b.track(6800, 8200);
+            b.wall(7150, 44, 150, 0);
+            b.wall(7450, 44, 150, 0);
+            b.wall(7750, 44, 158, 0);
         }
     },
     {
-        name: "Pillars", rev: 1, finish: 6600,
+        name: "Pillars", rev: 2, finish: 6600,
         build(b) {
             b.track(0, 700);
-            b.track(700, 6800, 0);
-            b.wall(1100, 44, 150, 0);
-            b.wall(1450, 44, 158, 0);
-            b.checkpoint(1620);
-            b.wall(1900, 44, 158, 0);
-            b.wall(2150, 44, 158, 0);
-            b.checkpoint(2450);
-            b.wall(2700, 44, 158, 0);
-            b.wall(2980, 44, 150, 0);
-            b.wall(3230, 44, 158, 0);
-            b.checkpoint(3500);
-            b.wall(3800, 44, 158, 0);
-            b.wall(4050, 44, 158, 0);
-            b.wall(4300, 44, 158, 0);
-            b.checkpoint(4550);
-            b.wall(4850, 44, 158, 0);
-            b.wall(5100, 44, 150, 0);
-            b.wall(5350, 44, 158, 0);
-            b.checkpoint(5600);
-            b.wall(5850, 44, 158, 0);
-            b.wall(6100, 44, 158, 0);
+            b.track(700, 1700, 0);
+            b.wall(1000, 44, 150, 0);
+            b.wall(1245, 44, 158, 0);
+            b.track(1700, 1960, 0, "flip");
+            b.track(1960, 2900, 0);
+            b.checkpoint(2000);
+            b.wall(2250, 44, 158, 0);
+            b.wall(2495, 44, 158, 0);
+            b.track(3160, 4100, 0);
+            b.wall(3400, 44, 158, 0);
+            b.wall(3645, 44, 150, 0);
+            b.checkpoint(3250);
+            b.track(4100, 4360, 0, "flip");
+            b.track(4360, 5300, 0);
+            b.wall(4600, 44, 158, 0);
+            b.wall(4845, 44, 158, 0);
+            b.checkpoint(4420);
+            b.track(5560, 6800, 0);
+            b.wall(5800, 44, 158, 0);
+            b.wall(6045, 44, 158, 0);
+            b.wall(6290, 44, 158, 0);
+            b.checkpoint(5620);
         }
     },
     {
-        name: "Zigzag", rev: 1, finish: 6300,
+        name: "Zigzag", rev: 2, finish: 6300,
         build(b) {
             b.track(0, 600);
-            b.track(800, 1100, -100);
-            b.track(1100, 1400, -200);
+            b.track(830, 1100, -100);
+            b.track(1100, 1360, -200);
             b.checkpoint(1150);
-            b.track(1650, 1900, -100);
-            b.track(2150, 2450, -200);
-            b.track(2450, 2750, 0);
+            b.track(1630, 1890, -100);
+            b.track(2150, 2410, -200);
+            b.track(2410, 2700, 0);
             b.checkpoint(2500);
-            b.wall(2950, 44, 110, 0);
-            b.track(2750, 3500, 0);
-            b.track(3750, 4050, -120);
-            b.track(4300, 4600, 0);
+            b.wall(3020, 44, 135, 0);
+            b.track(2700, 3500, 0);
+            b.track(3770, 4030, -120);
+            b.track(4310, 4590, 0);
             b.checkpoint(4350);
-            b.track(4600, 4860, 0, "flip");
-            b.track(4860, 5100);
-            b.track(5350, 5650, -160);
-            b.track(5650, 6700, 0);
+            b.track(4590, 4850, 0, "flip");
+            b.track(4850, 5090);
+            b.track(5370, 5640, -160);
+            b.track(5640, 6700, 0);
             b.checkpoint(5700);
+            b.wall(6050, 44, 140, 0);
         }
     },
     {
-        name: "Spring Tower", rev: 1, finish: 6200,
+        name: "Spring Tower", rev: 2, finish: 6200,
         build(b) {
+            const G = 300;
             b.track(0, 600);
             b.track(600, 704, 0, "spring");
-            b.track(704, 800);
-            b.track(900, 1300, -300);
-            b.checkpoint(1000);
-            b.track(1300, 1404, -300, "spring");
-            b.track(1404, 1500, -300);
-            b.track(1620, 2000, -560);
-            b.checkpoint(1700);
-            b.track(2000, 2104, -560, "spring");
-            b.track(2104, 2200, -560);
-            b.track(2340, 2700, -300);
-            b.track(2700, 3200, 0);
-            b.checkpoint(2850);
-            b.track(3200, 3304, 0, "spring");
-            b.track(3304, 3400);
-            b.track(3560, 3900, -300);
-            b.track(3900, 4200, -300, "flip");
-            b.track(4200, 4500, -300);
-            b.checkpoint(4250);
-            b.track(4780, 5200, -100);
-            b.track(5200, 6700, 0);
-            b.checkpoint(5400);
-            b.wall(5800, 44, 130, 0);
+            b.track(704, 780);
+            let x = 780 + G;
+            b.track(x, x + 260, -300);
+            b.checkpoint(x + 40);
+            b.track(x + 260, x + 364, -300, "spring");
+            b.track(x + 364, x + 430);
+            x = x + 430 + G;
+            b.track(x, x + 240, -560);
+            b.checkpoint(x + 80);
+            b.track(x + 240, x + 344, -560, "spring");
+            b.track(x + 344, x + 410);
+            x = x + 410 + G - 40;
+            b.track(x, x + 300, -300);
+            b.wall(x + 160, 44, 110, -300);
+            b.track(x + 300, x + 930, 0);
+            b.checkpoint(x + 600);
+            b.track(x + 930, x + 1034, 0, "spring");
+            b.track(x + 1034, x + 1100);
+            x = x + 1100 + G - 40;
+            b.track(x, x + 260, -300);
+            b.repeller(x + 140, -570);
+            b.track(x + 260, x + 520, -300, "flip");
+            b.track(x + 520, x + 790, -300);
+            b.checkpoint(x + 700);
+            x = x + 790 + 340;
+            b.track(x, x + 400, -100);
+            b.wall(x + 180, 44, 110, -100);
+            b.track(x + 400, x + 2000, 0);
+            b.checkpoint(x + 700);
+            b.wall(x + 900, 44, 150, 0);
         }
     },
     {
-        name: "Conveyor", rev: 1, finish: 7400,
+        name: "Conveyor", rev: 2, finish: 7400,
         build(b) {
             b.track(0, 700);
             b.track(700, 980, 0, "boost");
-            b.track(1520, 2100, 0);
+            b.track(1520, 2000, 0);
             b.checkpoint(1700);
-            b.track(2100, 2380, 0, "boost");
-            b.track(2840, 3400, -100);
+            b.track(2000, 2280, 0, "boost");
+            b.track(2780, 3200, -100);
             b.checkpoint(3000);
-            b.track(3400, 3680, -100, "boost");
-            b.track(3680, 3800, -100);
-            b.track(3800, 4060, -100, "flip");
-            b.track(4060, 4300, -100);
-            b.track(4600, 5000, 0);
+            b.track(3200, 3480, -100, "boost");
+            b.track(3480, 3600, -100);
+            b.track(3600, 3860, -100, "flip");
+            b.track(3860, 4060, -100);
+            b.track(4560, 4900, 0);
             b.checkpoint(4700);
-            b.track(5000, 5280, 0, "boost");
-            b.track(5720, 6400, -100);
+            b.track(4900, 5180, 0, "boost");
+            b.track(5660, 6200, -100);
             b.checkpoint(6000);
-            b.track(6400, 7900, 0);
-            b.wall(6800, 44, 120, 0);
+            b.track(6200, 7900, 0);
+            b.wall(6550, 44, 140, 0);
+            b.wall(6900, 44, 140, 0);
         }
     },
     {
-        name: "Elevator Run", rev: 1, finish: 6700,
+        name: "Elevator Run", rev: 2, finish: 6700,
         build(b) {
             b.track(0, 600);
-            b.lift(800, 956, -60, 100, 150, 0);
-            b.lift(1150, 1306, -60, 100, 150, 38);
-            b.lift(1500, 1656, -60, 100, 150, 75);
-            b.checkpoint(1550);
-            b.lift(1850, 2006, -60, 100, 150, 0);
-            b.lift(2200, 2356, -60, 100, 150, 75);
-            b.track(2650, 3000, -100);
-            b.checkpoint(2700);
-            b.ceiling(3000, 3300, -290);
-            b.track(3300, 3800, -100);
-            b.lift(4050, 4206, -100, 100, 120, 0);
-            b.lift(4400, 4556, -100, 100, 120, 60);
-            b.track(4850, 5300, 0);
-            b.checkpoint(4900);
-            b.track(5300, 5560, 0, "flip");
-            b.track(5560, 5800);
-            b.lift(6050, 6206, -60, 90, 120, 0);
-            b.track(6500, 7300, 0);
-            b.checkpoint(6550);
+            b.lift(820, 976, -60, 115, 110, 0);
+            b.lift(1200, 1356, -60, 115, 110, 28);
+            b.lift(1580, 1736, -60, 115, 110, 55);
+            b.checkpoint(1620);
+            b.lift(1960, 2116, -60, 115, 110, 0);
+            b.lift(2340, 2496, -60, 115, 110, 55);
+            b.track(2800, 3150, -100);
+            b.checkpoint(2850);
+            b.ceiling(3150, 3450, -280);
+            b.track(3450, 3900, -100);
+            b.lift(4140, 4296, -100, 105, 110, 0);
+            b.lift(4520, 4676, -100, 105, 110, 55);
+            b.track(5050, 5500, 0);
+            b.checkpoint(5100);
+            b.track(5500, 5760, 0, "flip");
+            b.track(5760, 5950);
+            b.lift(6220, 6376, -60, 105, 100, 0);
+            b.track(6680, 7400, 0);
+            b.checkpoint(6700);
         }
     },
     {
-        name: "Repeller Alley", rev: 1, finish: 7000,
+        name: "Repeller Alley", rev: 2, finish: 7000,
         build(b) {
             b.track(0, 700);
             b.track(700, 804, 0, "spring");
             b.track(804, 900);
-            b.track(1000, 1500, -300);
+            b.track(1020, 1500, -300);
             b.checkpoint(1100);
-            b.repeller(1350, -640);
-            b.track(1760, 2300, -300);
-            b.repeller(2000, -640);
+            b.repeller(1350, -560);
+            b.track(1800, 2300, -300);
+            b.repeller(1960, -560);
             b.checkpoint(1900);
-            b.track(2560, 3000, -120);
+            b.track(2600, 3000, -120);
             b.checkpoint(2650);
-            b.repeller(2800, -460);
-            b.track(3260, 3700, -250);
-            b.repeller(3500, -590);
+            b.repeller(2780, -430);
+            b.track(3320, 3700, -250);
+            b.repeller(3480, -520);
             b.checkpoint(3350);
-            b.track(3960, 4500, -120);
-            b.track(4500, 4760, -120, "boost");
-            b.track(5120, 5700, -220);
+            b.track(4000, 4400, -120);
+            b.track(4400, 4660, -120, "boost");
+            b.track(5060, 5600, -220);
             b.checkpoint(5300);
-            b.repeller(5500, -640);
-            b.track(5960, 6500, 0);
+            b.repeller(5400, -560);
+            b.track(5900, 6400, 0);
+            b.repeller(6200, -300);
             b.checkpoint(6050);
-            b.track(6500, 7400, 0);
+            b.track(6400, 7400, 0);
         }
     },
     {
-        name: "Flip Frenzy", rev: 1, finish: 7400,
+        name: "Flip Frenzy", rev: 2, finish: 7400,
         build(b) {
             b.track(0, 700);
             b.track(700, 960, 0, "flip");
-            b.track(960, 1200);
-            b.track(1200, 1412, 0, "flip");
-            b.track(1412, 1700);
-            b.checkpoint(1500);
-            b.wall(2000, 44, 110, 0);
-            b.track(1700, 2500, 0);
-            b.track(2500, 2760, 0, "flip");
-            b.track(2760, 2900);
-            b.checkpoint(2800);
-            b.track(2900, 3160, 0, "flip");
-            b.track(3160, 3400);
-            b.track(3400, 3660, 0, "flip");
-            b.track(3660, 3900);
-            b.checkpoint(3750);
-            b.track(4150, 4500, -150);
-            b.track(4500, 4760, -150, "flip");
-            b.track(4760, 5000, -150);
-            b.track(5280, 6050, 0);
-            b.checkpoint(5330);
+            b.track(960, 1100);
+            b.track(1100, 1312, 0, "flip");
+            b.track(1312, 1450);
+            b.checkpoint(1380);
+            b.wall(1750, 44, 120, 0);
+            b.track(1450, 2400, 0);
+            b.track(2400, 2660, 0, "flip");
+            b.track(2660, 2880);
+            b.checkpoint(2700);
+            b.track(2880, 3140, 0, "flip");
+            b.track(3140, 3360);
+            b.track(3360, 3620, 0, "flip");
+            b.track(3620, 3800);
+            b.checkpoint(3700);
+            b.track(4050, 4300, -150);
+            b.track(4300, 4560, -150, "flip");
+            b.track(4560, 4750, -150);
+            b.track(4750, 5010, -150, "flip");
+            b.track(5010, 5140, -150);
+            b.track(5420, 6050, 0);
+            b.checkpoint(5480);
             b.track(6050, 6310, 0, "flip");
-            b.track(6310, 6470);
-            b.track(6470, 6682, 0, "flip");
-            b.track(6682, 7800);
-            b.checkpoint(6750);
+            b.track(6310, 6480);
+            b.track(6480, 6692, 0, "flip");
+            b.track(6692, 7800);
+            b.checkpoint(6700);
+            b.wall(7050, 44, 130, 0);
         }
     },
     {
-        name: "Sky Road", rev: 1, finish: 8000,
+        name: "Sky Road", rev: 2, finish: 8000,
         build(b) {
             b.track(0, 700);
             b.track(700, 804, 0, "spring");
             b.track(804, 900);
-            b.track(1050, 1400, -300);
+            b.track(1080, 1400, -300);
             b.checkpoint(1100);
             b.track(1400, 1660, -300, "boost");
-            b.track(2200, 2700, -300);
+            b.track(2220, 2620, -300);
             b.checkpoint(2450);
-            b.lift(3000, 3156, -250, 100, 140, 0);
-            b.lift(3400, 3556, -250, 100, 140, 70);
-            b.track(3850, 4250, -250);
-            b.checkpoint(3900);
-            b.repeller(4050, -600);
-            b.track(4250, 4510, -250, "flip");
-            b.track(4510, 4750, -250);
-            b.track(5030, 5400, -100);
-            b.track(5400, 6300, 0);
-            b.checkpoint(5500);
-            b.wall(5600, 44, 130, 0);
-            b.ceiling(6300, 6550, -190);
-            b.track(6550, 7000, 0);
-            b.checkpoint(6700);
+            b.lift(2940, 3096, -250, 110, 125, 0);
+            b.lift(3340, 3496, -250, 110, 125, 62);
+            b.lift(3740, 3896, -250, 110, 125, 0);
+            b.track(4200, 4560, -250);
+            b.checkpoint(4250);
+            b.repeller(4400, -600);
+            b.track(4560, 4820, -250, "flip");
+            b.track(4820, 5000, -250);
+            b.track(5300, 5600, -100);
+            b.track(5600, 6400, 0);
+            b.checkpoint(5700);
+            b.wall(5800, 44, 140, 0);
+            b.ceiling(6400, 6650, -185);
+            b.track(6650, 7000, 0);
+            b.checkpoint(6750);
             b.track(7000, 7260, 0, "flip");
             b.track(7260, 7400);
-            b.track(7400, 8600, 0);
+            b.track(7400, 7660, 0, "flip");
+            b.track(7660, 8600, 0);
         }
     },
     {
-        name: "Grand Finale", rev: 1, finish: 9500,
+        name: "Grand Finale", rev: 2, finish: 9500,
         build(b) {
             b.sign(300, -200, "Fifteen. Everything you learned, at once");
             b.track(0, 700);
             b.track(700, 804, 0, "spring");
             b.track(804, 900);
-            b.track(1000, 1260, -320);
+            b.track(1020, 1240, -320);
             b.repeller(1130, -640);
-            b.track(1560, 1800, -320);
+            b.track(1580, 1800, -320);
             b.checkpoint(1600);
-            b.lift(2080, 2236, -200, 110, 130, 0);
-            b.lift(2480, 2636, -200, 110, 130, 65);
-            b.track(2900, 3100, -200);
+            b.lift(2080, 2236, -200, 115, 120, 0);
+            b.lift(2500, 2656, -200, 115, 120, 60);
+            b.track(2950, 3100, -200);
             b.track(3100, 3360, -200, "flip");
-            b.track(3360, 3600, -200);
+            b.track(3360, 3520, -200);
             b.checkpoint(3400);
-            b.track(3600, 3860, -200, "boost");
-            b.track(4500, 5000, -200);
+            b.track(3520, 3780, -200, "boost");
+            b.track(4340, 4800, -200);
             b.checkpoint(4600);
-            b.track(5000, 6600, 0);
-            b.wall(5150, 44, 120, 0);
+            b.track(4800, 6600, 0);
+            b.wall(5000, 44, 140, 0);
+            b.wall(5300, 44, 150, 0);
             b.checkpoint(5400);
-            b.ceiling(5600, 6000, -185);
+            b.ceiling(5650, 6050, -180);
             b.checkpoint(6250);
             b.track(6600, 6860, 0, "flip");
-            b.track(6860, 7000);
-            b.track(7000, 7212, 0, "flip");
-            b.track(7212, 7500);
-            b.track(7500, 7604, 0, "spring");
-            b.track(7604, 7700);
-            b.track(7820, 8200, -300);
+            b.track(6860, 6990);
+            b.track(6990, 7202, 0, "flip");
+            b.track(7202, 7420);
+            b.track(7420, 7524, 0, "spring");
+            b.track(7524, 7620);
+            b.track(7780, 8140, -300);
             b.checkpoint(7900);
-            b.repeller(8050, -640);
-            b.track(8460, 8800, -150);
+            b.repeller(8000, -640);
+            b.track(8450, 8800, -150);
             b.track(8800, 9060, -150, "flip");
-            b.track(9060, 9300, -150);
+            b.track(9060, 9250, -150);
             b.checkpoint(9100);
-            b.track(9300, 10300, 0);
-            b.wall(9650, 44, 130, 0);
+            b.track(9250, 10300, 0);
+            b.wall(9600, 44, 140, 0);
+            b.wall(9900, 44, 150, 0);
         }
     }
 ];
@@ -2480,6 +2593,7 @@ function respawnCar() {
 // ---------- Drawing ----------
 function drawLevelMode() {
     uiRects = [];
+    if (gameMode !== "lb") { lbShowLink(false); }
     if (gameMode === "menu") { lbShowInput(false); drawLevelMenu(); return; }
     if (gameMode === "lb") { drawLeaderboard(); return; }
     lbShowInput(false);
