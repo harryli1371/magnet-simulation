@@ -23,6 +23,7 @@ A magnet sandbox and maglev parkour game that runs in your browser, built with [
 | Flip poles | F |
 | Pin in place | L |
 | Electromagnet power | E |
+| Copy / paste | Ctrl+C, Ctrl+V (⌘ on a Mac) |
 | Delete | Backspace |
 | Physics on/off | P |
 | Gravity on/off | G |

@@ -1416,7 +1416,36 @@ function mouseReleased() {
     rotatingMagnet = null;
 }
 
-function keyPressed() {
+// Copy and paste: the clipboard is a snapshot, so it still pastes after the
+// original has been changed or deleted.
+let magnetClipboard = null;
+
+function copyMagnet() {
+    if (!activeMagnet) { return; }
+    let m = activeMagnet;
+    magnetClipboard = { x: m.x, y: m.y, w: m.width, h: m.height, angle: m.angle,
+                        rated: m.rated, electro: m.electro, on: m.on, pinned: m.pinned };
+}
+
+// Paste under the mouse, or just beside the original if the mouse is over the
+// toolbar or outside the window.
+function pasteMagnet() {
+    let c = magnetClipboard;
+    if (!c) { return; }
+    let overScene = mouseX > 0 && mouseX < width && mouseY > (showUI ? uiBottom : 0) && mouseY < height;
+    if (!overScene) { c.x += 30; c.y += 30; }
+    let m = new BarMagnet(overScene ? mouseX : c.x, overScene ? mouseY : c.y, c.w, c.h, c.angle);
+    m.electro = c.electro;
+    m.on = c.on;
+    m.strength = c.rated;
+    m.pinned = c.pinned;
+    clampToBounds(m);
+    m.updatePolePositions();
+    magnets.push(m);
+    activeMagnet = m;
+}
+
+function keyPressed(event) {
     if (gameMode !== "sandbox") {
         return levelKeyPressed();
     }
@@ -1434,6 +1463,14 @@ function keyPressed() {
             }
         }
         return false;
+    }
+
+    // Ctrl (or ⌘ on a Mac) shortcuts. Others are left to the browser.
+    if (event && (event.ctrlKey || event.metaKey)) {
+        let k = String(event.key).toLowerCase();
+        if (k === 'c') { copyMagnet(); return false; }
+        if (k === 'v') { pasteMagnet(); return false; }
+        return;
     }
 
     if (key === ' ') {
@@ -1529,7 +1566,7 @@ function saveBestTimes() {
 // With no network (or on a host that blocks outside requests) the game works as before
 // and the board says it's unavailable.
 const LB_API = "https://maglev-leaderboard.vivianwen208.workers.dev";
-const LB_SITE = "harryli1371.github.io/maglev-parkour";   // address of the page that can reach the leaderboard (shown if this host can't)
+const LB_SITE = "harryli1371.github.io/magnet-simulation";   // address of the page that can reach the leaderboard (shown if this host can't)
 const LB = { status: "connecting", name: "", pid: "", boards: {}, synced: {}, started: false, level: 0,
              input: null, inputShown: false, lastFetch: 0, queue: Promise.resolve() };
 try { LB.name = lbCleanName(localStorage.getItem("maglevName") || ""); } catch (e) { }
