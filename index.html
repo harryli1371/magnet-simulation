@@ -24,7 +24,7 @@ let activeMagnet = null;
 let dragOffsetX = 0;
 let dragOffsetY = 0;
 
-let electroBtn, powerBtn;
+let electroBtn, powerBtn, solidRailBtn;
 let addBtn, delBtn, flipBtn, physBtn, gravBtn, railBtn, presetBtn, pulseBtn, uiBtn, levelsBtn;
 let strDownBtn, strUpBtn, pinBtn, angleBox, trackBtn;
 let isEditingAngle = false;
@@ -75,6 +75,7 @@ function setup() {
     // Top row UI Buttons (positions are filled in by layoutUI)
     addBtn    = { w: 62,  h: 28, label: "+ Add" };
     electroBtn = { w: 92, h: 28, label: "+ Electro" };
+    solidRailBtn = { w: 68, h: 28, label: "+ Rail" };
     delBtn    = { w: 62,  h: 28, label: "Delete" };
     flipBtn   = { w: 66,  h: 28, label: "Flip (F)" };
     physBtn   = { w: 94,  h: 28, label: "Physics: OFF" };
@@ -127,7 +128,7 @@ function layoutUI() {
         return y;
     };
 
-    let top = [addBtn, electroBtn, delBtn, flipBtn, physBtn, gravBtn, railBtn, presetBtn, pulseBtn, levelsBtn];
+    let top = [addBtn, electroBtn, solidRailBtn, delBtn, flipBtn, physBtn, gravBtn, railBtn, presetBtn, pulseBtn, levelsBtn];
     top.forEach(b => b.gap = 6);
     let lastTopY = flow(top, 12, 34, uiBtn.x - 8);
 
@@ -562,6 +563,7 @@ class BarMagnet {
         this.width = w;
         this.height = h;
         this.angle = ((angle % 360) + 360) % 360;
+        this.isRail = false;    // a plain steel rail: solid, fixed and not magnetic
         this.electro = false;   // an electromagnet: only magnetic while powered
         this.on = true;
         this.strength = 100;
@@ -581,11 +583,43 @@ class BarMagnet {
     get strength() { return this.on ? this.rated : 0; }
     set strength(v) { this.rated = v; }
 
+    drawRail(isSelected, showHandle, showSelection) {
+        let w = this.width / 2;
+        let h = this.height / 2;
+        push();
+        translate(this.x, this.y);
+        rotate(this.angle);
+        noStroke();
+        fill(0, 0, 0, 90);
+        rect(-w - 2, 2 - h, this.width, this.height, 4);
+        if (isSelected && showHandle && showSelection) {
+            stroke(60, 60, 60);
+            strokeWeight(2);
+            line(0, -h, 0, -h - 24);
+            fill(255, 215, 0);
+            stroke(40, 40, 40);
+            strokeWeight(1.5);
+            ellipse(0, -h - 24, 12, 12);
+        }
+        if (isSelected && showSelection) { stroke(255, 215, 0); strokeWeight(3); }
+        else { stroke(70, 76, 88); strokeWeight(1.5); }
+        fill(150, 158, 172);
+        rect(-w, -h, this.width, this.height, 4);
+        stroke(205, 212, 224);
+        strokeWeight(3);
+        line(-w + 6, -h + 4, w - 6, -h + 4);
+        noStroke();
+        fill(80, 86, 98);
+        for (let x = -w + 14; x <= w - 14; x += 38) { ellipse(x, 2, 5, 5); }
+        pop();
+    }
+
     togglePower() {
         if (this.electro) { this.on = !this.on; }
     }
 
     draw(isSelected, showHandle, showSelection) {
+        if (this.isRail) { this.drawRail(isSelected, showHandle, showSelection); return; }
         let w = this.width / 2;
         let h = this.height / 2;
         push();
@@ -701,6 +735,7 @@ class BarMagnet {
     }
 
     togglePin() {
+        if (this.isRail) { return; }   // rails are always fixed
         this.pinned = !this.pinned;
         this.vx = 0;
         this.vy = 0;
@@ -708,6 +743,7 @@ class BarMagnet {
     }
 
     changeStrength(delta) {
+        if (this.isRail) { return; }
         this.rated = constrain(this.rated + delta, 20, 400);
     }
 
@@ -967,29 +1003,91 @@ function poleSeedAngles(mag, northPole, n) {
     return angles;
 }
 
+// Field lines work like the ones in a textbook: the number at each pole is
+// proportional to the magnet's strength (one pair per STRENGTH_PER_PAIR), so
+// denser lines mean a stronger field. Each line runs from N to S and is drawn once.
+const STRENGTH_PER_PAIR = 20;
+const MAX_LINES = 240;   // per polarity, to keep crowded screens fast
+let fieldArrows = [];
+
 function rebuildFieldLines(magnets) {
     fieldCache = [];
-    // Reduce per-magnet line count automatically when many magnets are on screen
+    fieldArrows = [];
     // Guideway magnets still shape the field, but only spawn their own lines when asked.
     let spawners = magnets.filter(m => fieldMode === 1 || !m.isTrack);
-    let n = spawners.length;
-    // Lots of magnets in the field (like the guideway) make every line expensive to
-    // trace, so use fewer lines per pole there.
-    let crowded = magnets.length > 12;
-    let maxLines = n > 12 ? 6 : crowded ? 8 : n > 6 ? 10 : 18;
-    let minLines = n > 12 ? 4 : crowded ? 6 : n > 6 ? 6 : 8;
 
+    // If that would be too many lines, every magnet is thinned by the same factor,
+    // so their densities still compare correctly.
+    let wanted = 0;
+    for (let mag of spawners) { wanted += 2 * mag.strength / STRENGTH_PER_PAIR; }
+    let unit = STRENGTH_PER_PAIR * max(1, wanted / MAX_LINES);
+    let counts = spawners.map(mag => 2 * max(1, round(mag.strength / unit)));
+
+    // Every line leaving a north pole. Note where the ones that reach a south pole arrive.
+    let arrivals = spawners.map(() => []);
     for (let m = 0; m < spawners.length; m++) {
         let mag = spawners[m];
-        // Both poles start the same number of lines, an even number so each has a mirror partner.
-        let linesPerPole = 2 * round(map(mag.strength, 20, 400, minLines, maxLines) / 2);
-        let nAngles = poleSeedAngles(mag, true, linesPerPole);
-        let sAngles = poleSeedAngles(mag, false, linesPerPole);
-        for (let k = 0; k < linesPerPole; k++) {
-            let nl = traceSingleLine(mag.x1 + 10 * cos(nAngles[k]), mag.y1 + 10 * sin(nAngles[k]), 1, magnets);
-            if (nl) { fieldCache.push(nl); }
-            let sl = traceSingleLine(mag.x2 + 10 * cos(sAngles[k]), mag.y2 + 10 * sin(sAngles[k]), -1, magnets);
-            if (sl) { fieldCache.push(sl); }
+        for (let a of poleSeedAngles(mag, true, counts[m])) {
+            let pts = traceSingleLine(mag.x1 + 10 * cos(a), mag.y1 + 10 * sin(a), 1, magnets);
+            let n = pts.length;
+            for (let t = 0; t < spawners.length; t++) {
+                let target = spawners[t];
+                if (pts[n - 2] === target.x2 && pts[n - 1] === target.y2) {
+                    arrivals[t].push(atan2(pts[n - 3] - target.y2, pts[n - 4] - target.x2));
+                    break;
+                }
+            }
+            pts.unshift(mag.x1, mag.y1);
+            addFieldLine(pts);
+        }
+    }
+
+    // South poles only need the lines that haven't already arrived (those come in
+    // from off screen). Each arrival takes up the nearest of the pole's slots.
+    for (let m = 0; m < spawners.length; m++) {
+        let mag = spawners[m];
+        let free = poleSeedAngles(mag, false, counts[m]);
+        for (let angle of arrivals[m]) {
+            if (free.length === 0) { break; }
+            let best = 0;
+            for (let k = 1; k < free.length; k++) {
+                if (angleGap(free[k], angle) < angleGap(free[best], angle)) { best = k; }
+            }
+            free.splice(best, 1);
+        }
+        for (let a of free) {
+            let pts = traceSingleLine(mag.x2 + 10 * cos(a), mag.y2 + 10 * sin(a), -1, magnets);
+            pts.unshift(mag.x2, mag.y2);
+            // Traced backwards, so turn it round to run N to S like the others.
+            let forward = [];
+            for (let j = pts.length - 2; j >= 0; j -= 2) { forward.push(pts[j], pts[j + 1]); }
+            addFieldLine(forward);
+        }
+    }
+}
+
+function angleGap(a, b) {
+    return abs((((a - b) % 360) + 540) % 360 - 180);
+}
+
+// Store a line and put one arrowhead halfway along the part that's on screen.
+function addFieldLine(pts) {
+    fieldCache.push(pts);
+    let segs = [];
+    let total = 0;
+    for (let j = 2; j < pts.length; j += 2) {
+        if (pts[j] < 0 || pts[j] > width || pts[j + 1] < 0 || pts[j + 1] > height) { continue; }
+        let len = Math.hypot(pts[j] - pts[j - 2], pts[j + 1] - pts[j - 1]);
+        segs.push([j, len]);
+        total += len;
+    }
+    if (total < 40) { return; }
+    let run = 0;
+    for (let [j, len] of segs) {
+        run += len;
+        if (run >= total / 2) {
+            fieldArrows.push([pts[j], pts[j + 1], atan2(pts[j + 1] - pts[j - 1], pts[j] - pts[j - 2])]);
+            break;
         }
     }
 }
@@ -1014,6 +1112,14 @@ function drawFieldLines(magnets) {
             vertex(pts[j], pts[j + 1]);
         }
         endShape();
+    }
+
+    noStroke();
+    fill(70, 100, 145, 200);
+    for (let [x, y, a] of fieldArrows) {
+        triangle(x + 5 * cos(a), y + 5 * sin(a),
+                 x + 5 * cos(a + 140), y + 5 * sin(a + 140),
+                 x + 5 * cos(a - 140), y + 5 * sin(a - 140));
     }
 }
 
@@ -1187,6 +1293,18 @@ function addElectromagnet() {
     activeMagnet = m;
 }
 
+// Rails live in the same list as magnets, so dragging, rotating, deleting and
+// collisions work on them too. Zero strength means no pull and no field lines.
+function addRail() {
+    let offset = (magnets.length % 5) * 15;
+    let r = new BarMagnet(width / 2 + offset, height * 0.72 + offset, 260, 18, 0);
+    r.isRail = true;
+    r.pinned = true;
+    r.strength = 0;
+    magnets.push(r);
+    activeMagnet = r;
+}
+
 function deleteSelectedMagnet() {
     if (!activeMagnet || magnets.length === 0) { return; }
     let idx = magnets.indexOf(activeMagnet);
@@ -1233,6 +1351,7 @@ function draw() {
 
     drawButton(addBtn,    color(255, 255, 255));
     drawButton(electroBtn, color(255, 220, 185));
+    drawButton(solidRailBtn, color(215, 220, 230));
     drawButton(delBtn,    color(255, 225, 225));
     drawButton(flipBtn,   color(225, 240, 255));
     drawButton(physBtn,   physicsEnabled ? color(190, 250, 200) : color(240, 240, 240));
@@ -1252,7 +1371,7 @@ function draw() {
     fill(20, 20, 20);
     textSize(11.5);
     textAlign(CENTER, CENTER);
-    let strText = activeMagnet ? "Strength: " + activeMagnet.rated : "No Selection";
+    let strText = activeMagnet ? (activeMagnet.isRail ? "Rail" : "Strength: " + activeMagnet.rated) : "No Selection";
     text(strText, strLabel.x + strLabel.w / 2, strLabel.y + strLabel.h / 2);
 
     trackBtn.label = FIELD_LABELS[fieldMode];
@@ -1313,6 +1432,10 @@ function mousePressed() {
         }
         if (isOverBtn(electroBtn)) {
             addElectromagnet();
+            return;
+        }
+        if (isOverBtn(solidRailBtn)) {
+            addRail();
             return;
         }
         if (isOverBtn(powerBtn)) {
@@ -1424,7 +1547,7 @@ function copyMagnet() {
     if (!activeMagnet) { return; }
     let m = activeMagnet;
     magnetClipboard = { x: m.x, y: m.y, w: m.width, h: m.height, angle: m.angle,
-                        rated: m.rated, electro: m.electro, on: m.on, pinned: m.pinned };
+                        rated: m.rated, isRail: m.isRail, electro: m.electro, on: m.on, pinned: m.pinned };
 }
 
 // Paste under the mouse, or just beside the original if the mouse is over the
@@ -1435,6 +1558,7 @@ function pasteMagnet() {
     let overScene = mouseX > 0 && mouseX < width && mouseY > (showUI ? uiBottom : 0) && mouseY < height;
     if (!overScene) { c.x += 30; c.y += 30; }
     let m = new BarMagnet(overScene ? mouseX : c.x, overScene ? mouseY : c.y, c.w, c.h, c.angle);
+    m.isRail = c.isRail;
     m.electro = c.electro;
     m.on = c.on;
     m.strength = c.rated;

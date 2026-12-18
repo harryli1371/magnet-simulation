@@ -8,6 +8,7 @@ A magnet sandbox and maglev parkour game that runs in your browser, built with [
 
 - Bar magnets with live field lines that you can drag, rotate, pin and flip
 - Electromagnets you can switch on and off
+- Solid rails that magnets collide with (+ Rail)
 - Gravity, physics and guide rails toggles
 - A maglev train preset driven by a linear motor, on an endless track
 - 15 parkour levels with best times
