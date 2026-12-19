@@ -25,6 +25,7 @@ let dragOffsetX = 0;
 let dragOffsetY = 0;
 
 let electroBtn, powerBtn, solidRailBtn;
+let gravSlider, draggingGrav = false;
 let addBtn, delBtn, flipBtn, physBtn, gravBtn, railBtn, presetBtn, pulseBtn, uiBtn, levelsBtn;
 let strDownBtn, strUpBtn, pinBtn, angleBox, trackBtn;
 let isEditingAngle = false;
@@ -50,6 +51,9 @@ let trackPeriod = 0;       // length of one full wrap of the guideway (px)
 // Real gravity. The HUD's scale is 100 px = 1 m and 60 frames = 1 s, so
 // 9.81 m/s^2 is 9.81 * 100 / 60^2 = 0.2725 px/frame^2.
 const G_PX = 9.81 * 100 / 3600;
+// The sandbox's gravity slider scales it (1 = Earth). Parkour levels always use real gravity.
+let gravScale = 1;
+function gravPx() { return gameMode === "sandbox" ? G_PX * gravScale : G_PX; }
 let TRACK_STRENGTH = 74;       // guideway magnets, tuned so the train rides at TRAIN_RIDE under real gravity
 let ZONE_DAMP = 0.94;          // eddy-current damping near the guideway (per frame, vertical)
 let AIR_DAMP = 0.999;          // air drag away from it
@@ -94,6 +98,7 @@ function setup() {
     powerBtn   = { w: 110, h: 26, label: "Power (E)" };
     trackBtn   = { w: 142, h: 26, label: FIELD_LABELS[0] };
     angleBox   = { w: 112, h: 26 };
+    gravSlider = { w: 150, h: 26 };
 
     layoutUI();
     if (width > 0 && height > 0) { initScene(); }
@@ -132,8 +137,8 @@ function layoutUI() {
     top.forEach(b => b.gap = 6);
     let lastTopY = flow(top, 12, 34, uiBtn.x - 8);
 
-    let second = [strDownBtn, strLabel, strUpBtn, pinBtn, powerBtn, angleBox, trackBtn];
-    strDownBtn.gap = 4; strLabel.gap = 4; strUpBtn.gap = 8; pinBtn.gap = 8; powerBtn.gap = 8; angleBox.gap = 8; trackBtn.gap = 8;
+    let second = [strDownBtn, strLabel, strUpBtn, pinBtn, powerBtn, angleBox, trackBtn, gravSlider];
+    strDownBtn.gap = 4; strLabel.gap = 4; strUpBtn.gap = 8; pinBtn.gap = 8; powerBtn.gap = 8; angleBox.gap = 8; trackBtn.gap = 8; gravSlider.gap = 8;
     let lastY = flow(second, lastTopY + 34, 32, width - 12);
 
     uiBottom = lastY + 26;
@@ -456,7 +461,7 @@ function drawTrainHUD() {
                : braking ? "Motor: braking" : (motorState > 0 ? "Motor: driving →" : "Motor: driving ←");
     let lines = [
         "Speed  " + nf(speed * 60 / 100, 1, 1) + " m/s",
-        "Levitation gap  " + max(0, round(gap)) + " px   ·   g " + (gravityEnabled ? "9.81" : "off") + " m/s²",
+        "Levitation gap  " + max(0, round(gap)) + " px   ·   g " + (gravityEnabled ? (gravPx() * 3600 / 100).toFixed(2) : "off") + " m/s²",
         "Distance  " + nf(abs(scrollOffset) / 100, 1, 0) + " m",
         status,
         isDrivingTrain() ? "← → drive · ↓ brake · Space boost" : "Click a train car to drive it"
@@ -1123,6 +1128,18 @@ function drawFieldLines(magnets) {
     }
 }
 
+// The maglev guideway and the parkour levels keep the original tight pole law
+// (clamped 1/d^2) that every level was tuned with. Free magnets in the sandbox use the
+// separate, more realistic model further down (stepFreePhysics).
+const TRACK_SOFT = 600;
+
+function polePair(m, k) {
+    return [
+        { x: m.x + (m.x1 - m.x) * k, y: m.y + (m.y1 - m.y) * k, sign: 1 },
+        { x: m.x + (m.x2 - m.x) * k, y: m.y + (m.y2 - m.y) * k, sign: -1 }
+    ];
+}
+
 function updatePhysics(magnets, draggedMagnet) {
     let forceScale = 0.08;
     let torqueScale = 0.04;
@@ -1138,29 +1155,23 @@ function updatePhysics(magnets, draggedMagnet) {
         }
 
         let fxTotal = coupleF.get(mA) || 0;
-        let fyTotal = gravityEnabled ? G_PX : 0;
+        let fyTotal = gravityEnabled ? gravPx() : 0;
         let torqueTotal = 0;
 
-        let polesA = [
-            { x: mA.x1, y: mA.y1, sign: 1 },
-            { x: mA.x2, y: mA.y2, sign: -1 }
-        ];
+        let polesA = polePair(mA, 1);
 
         for (let j = 0; j < magnets.length; j++) {
             if (i === j) { continue; }
             let mB = magnets[j];
-            let polesB = [
-                { x: mB.x1, y: mB.y1, sign: 1 },
-                { x: mB.x2, y: mB.y2, sign: -1 }
-            ];
+            let polesB = polePair(mB, 1);
 
             for (let a = 0; a < 2; a++) {
                 for (let b = 0; b < 2; b++) {
                     let dx = polesA[a].x - polesB[b].x;
                     let dy = polesA[a].y - polesB[b].y;
-                    let dSq = max(dx * dx + dy * dy, 600);
-                    let d = sqrt(dSq);
                     let polarity = polesA[a].sign * polesB[b].sign;
+                    let dSq = max(dx * dx + dy * dy, TRACK_SOFT);
+                    let d = sqrt(dSq);
                     let magForce = (polarity * mA.strength * mB.strength * forceScale) / dSq;
                     let fx = magForce * (dx / d);
                     let fy = magForce * (dy / d);
@@ -1182,7 +1193,7 @@ function updatePhysics(magnets, draggedMagnet) {
                 for (let a = 0; a < 2; a++) {
                     let dx = polesA[a].x - mB.x1;
                     let dy = polesA[a].y - mB.y1;
-                    let dSq = max(dx * dx + dy * dy, 600);
+                    let dSq = max(dx * dx + dy * dy, TRACK_SOFT);
                     let d = sqrt(dSq);
                     let magForce = (polesA[a].sign * coilSign * mA.strength * coilStrength * forceScale) / dSq;
                     fxTotal += magForce * (dx / d);
@@ -1237,6 +1248,333 @@ function updatePhysics(magnets, draggedMagnet) {
         clampToBounds(m);
         m.updatePolePositions();
     }
+}
+
+// ---------------------------------------------------------------------------------
+// Free-magnet physics (the sandbox). Real units of motion: every magnet has a mass
+// and a moment of inertia from its size, drag grows with speed, touching magnets
+// bounce and rub, and the simulation runs in fixed small time steps so it behaves the
+// same at any frame rate. All forces on all magnets are worked out first and only then
+// applied, so action and reaction are exactly equal. The maglev guideway and parkour
+// levels keep using updatePhysics() above, which they were tuned with.
+// Time is measured in "ticks" (1/60 s). Distances are pixels.
+// ---------------------------------------------------------------------------------
+// Strengths of the free-magnet model (tuned by testing: pairs side by side hold together
+// when knocked out of line, and chains end to end pull straight).
+const FREE_SOFT = 1100;          // poles are spread over the end face: this is how much
+const FREE_BOOST = 1.5;           // overall strength of the pull
+const FREE_STEP = 0.25;         // ticks per sub-step for crowded scenes (240 Hz)
+const FREE_MAX_STEPS = 24;      // never fall further behind than this per frame
+const FREE_DRAG = 0.02;         // air drag, fraction of velocity lost per tick (per unit mass)
+const FREE_SPIN_DRAG = 0.10;    // same for rotation
+const FREE_SLOP = 0.05;         // overlap (px) tolerated before pushing apart
+const FREE_PUSH = 0.9;          // fraction of the overlap removed per pass
+const FREE_BOUNCE_MIN = 3;       // slower impacts than this (px per tick) don't bounce
+const FREE_PASSES = 3;          // contact passes per sub-step
+const FREE_CONTACT_DRAG = 0.5;       // touching magnets lose this fraction of their motion per tick
+const FREE_CONTACT_SPIN_DRAG = 0.5;
+const freeTouched = new Set();
+// Held still by friction when nearly stopped and the magnets' own twist on it is tiny
+// compared with how hard it is pressed (tuned so slow straightening still goes on).
+const HOLD_V = 0.1, HOLD_W = 0.3, HOLD_SPIN = 0.004;
+const FREE_E = 0.25;            // bounciness of fast impacts
+const FREE_VMAX = 10;           // px per tick (600 px/s)
+const FREE_WMAX = 12;           // degrees per tick
+const FREE_FRICTION = 0.3;     // Coulomb friction between touching magnets and the floor
+const MASS_REF_AREA = 40 * 100; // the standard magnet
+let freeAccum = 0;
+
+function isFreeMode() { return !(railsEnabled || infiniteActive()); }
+
+function magnetMass(m) { return (m.width * m.height) / MASS_REF_AREA; }
+
+// Moment of inertia in real units (px^2 x mass).
+function inertiaReal(m) { return magnetMass(m) * (m.width * m.width + m.height * m.height) / 12; }
+
+// Advance the free magnets by one frame's worth of time.
+// Strong pulls are stiff: with a coarse step, magnets pressed together never quite settle
+// and keep shivering. So few magnets get very fine steps, and the step grows as the count
+// does (the cost of a step grows with the square of the number of magnets).
+function freeStepSize(n) {
+    if (n <= 10) { return FREE_STEP / 4; }
+    if (n <= 24) { return FREE_STEP / 2; }
+    return FREE_STEP;
+}
+
+function stepFreePhysics(magnets, draggedMagnet) {
+    let elapsed = min(deltaTime, 50) / (1000 / 60);
+    freeAccum += elapsed;
+    let h = freeStepSize(magnets.length);
+    let maxSteps = magnets.length > 40 ? 4 : FREE_MAX_STEPS;
+    let steps = 0;
+    while (freeAccum >= h && steps < maxSteps) {
+        freeSubStep(magnets, draggedMagnet, h);
+        freeAccum -= h;
+        steps++;
+    }
+    if (steps === maxSteps) { freeAccum = 0; }
+}
+
+// A pole isn't a single point: it's spread over the end face. Each pole is modelled as
+// a few charges across the width of the face (signed q, summing to +/-1). Two ends
+// touching at an angle then pull hardest where they are closest, which squares them up.
+const FACE_SPREAD = 0.5;   // the outer charges sit at the edges of the end face
+const FACE_WEIGHTS = [0.25, 0.5, 0.25];
+function faceCharges(m) {
+    let list = [];
+    let ax = m.x1 - m.x, ay = m.y1 - m.y;   // centre -> N pole
+    let len = Math.hypot(ax, ay) || 1;
+    let lx = ay / len, ly = -ax / len;                                      // across the face
+    let offs = [-1, 0, 1];
+    for (let sgn = 1; sgn >= -1; sgn -= 2) {
+        for (let k = 0; k < offs.length; k++) {
+            let o = offs[k] * FACE_SPREAD * m.width;
+            list.push({ x: m.x + sgn * ax + o * lx, y: m.y + sgn * ay + o * ly, q: sgn * FACE_WEIGHTS[k] });
+        }
+    }
+    return list;
+}
+
+function freeSubStep(magnets, draggedMagnet, h) {
+    let n = magnets.length;
+    let fx = new Array(n).fill(0);
+    let fy = new Array(n).fill(0);
+    let tq = new Array(n).fill(0);
+
+    // Every pair of poles, once; the other magnet gets the equal and opposite push.
+    let forceScale = 0.08;
+    let charges = magnets.map(m => faceCharges(m));
+    for (let i = 0; i < n; i++) {
+        let mA = magnets[i];
+        if (mA.strength === 0) { continue; }
+        for (let j = i + 1; j < n; j++) {
+            let mB = magnets[j];
+            if (mB.strength === 0) { continue; }
+            let cA = charges[i], cB = charges[j];
+            let pairScale = mA.strength * mB.strength * forceScale * FREE_BOOST;
+            for (let a = 0; a < cA.length; a++) {
+                for (let b = 0; b < cB.length; b++) {
+                    let dx = cA[a].x - cB[b].x;
+                    let dy = cA[a].y - cB[b].y;
+                    let r2 = dx * dx + dy * dy + FREE_SOFT;
+                    let k = (cA[a].q * cB[b].q * pairScale) / (r2 * sqrt(r2));
+                    let px = k * dx, py = k * dy;
+                    fx[i] += px; fy[i] += py;
+                    fx[j] -= px; fy[j] -= py;
+                    tq[i] += ((cA[a].x - mA.x) * py - (cA[a].y - mA.y) * px);
+                    tq[j] += ((cB[b].x - mB.x) * -py - (cB[b].y - mB.y) * -px);
+                }
+            }
+        }
+    }
+
+    let coupleF = couplingForces();
+    for (let i = 0; i < n; i++) {
+        let m = magnets[i];
+        if (m.pinned || m === draggedMagnet) {
+            m.vx = 0; m.vy = 0; m.vAngle = 0;
+            continue;
+        }
+        let mass = magnetMass(m);
+        let ax = (fx[i] + (coupleF.get(m) || 0)) / mass - FREE_DRAG * m.vx;
+        let ay = fy[i] / mass - FREE_DRAG * m.vy + (gravityEnabled ? gravPx() : 0);
+        // True torque over the real moment of inertia (radians -> degrees), so the magnetic
+        // forces conserve energy and nothing is pumped into the spin.
+        let spinPush = tq[i] / inertiaReal(m) * (180 / Math.PI);
+        let alpha = spinPush - FREE_SPIN_DRAG * m.vAngle;
+        m._push = Math.abs(ax) + Math.abs(ay);
+        m._spin = Math.abs(spinPush);
+        // Semi-implicit Euler: update the velocity first, then move with the new one.
+        m.vx += ax * h;
+        m.vy += ay * h;
+        m.vAngle += alpha * h;
+        // Top speed: a real magnet can't be flung faster than it can be stopped by the
+        // contact code, and without a limit strong magnets can build up enormous speed.
+        let sp = Math.hypot(m.vx, m.vy);
+        if (sp > FREE_VMAX) { m.vx *= FREE_VMAX / sp; m.vy *= FREE_VMAX / sp; }
+        m.vAngle = constrain(m.vAngle, -FREE_WMAX, FREE_WMAX);
+        m.x += m.vx * h;
+        m.y += m.vy * h;
+        m.angle = (((m.angle + m.vAngle * h) % 360) + 360) % 360;
+        freeWalls(m, h);
+        m.updatePolePositions();
+    }
+
+    freeTouched.clear();
+    for (let pass = 0; pass < FREE_PASSES; pass++) { resolveFreeContacts(magnets, draggedMagnet); }
+    // Touching surfaces lose energy to heat, sound and tiny deformations; without this,
+    // magnets pressed together by a strong pull would chatter against each other forever.
+    for (let m of freeTouched) {
+        let keep = 1 - FREE_CONTACT_DRAG * h;
+        m.vx *= keep; m.vy *= keep; m.vAngle *= 1 - FREE_CONTACT_SPIN_DRAG * h;
+        // A magnet pressed against another that is hardly moving and is not being turned
+        // or slid by the magnets any more is held still by friction, not left to shiver.
+        if (Math.hypot(m.vx, m.vy) < HOLD_V && Math.abs(m.vAngle) < HOLD_W && m._spin < HOLD_SPIN * m._push) {
+            m.vx = 0; m.vy = 0; m.vAngle = 0;
+        }
+    }
+
+    for (let i = 0; i < n; i++) {
+        let m = magnets[i];
+        if (m.pinned || m === draggedMagnet) { continue; }
+        freeWalls(m, h);
+        m.updatePolePositions();
+    }
+}
+
+// Walls and floor: the existing bounce, plus floor friction so things stop sliding.
+function freeWalls(m, h) {
+    let e = halfExtents(m);
+    let vyBefore = m.vy;
+    let onFloor = m.y + e.hy > height - 0.5;
+    clampToBounds(m);
+    e = halfExtents(m);
+    if (onFloor) {
+        // The floor pushes back on the lowest corner like any other contact (so a leaning
+        // magnet is held up and doesn't rock or creep), instead of just clamping the height.
+        m.vy = vyBefore;
+        const D2R = Math.PI / 180;
+        let im = 1 / magnetMass(m), ii = 1 / inertiaReal(m);
+        for (let pass = 0; pass < 2; pass++) {
+            let corners = m.getCorners();
+            for (let c = 0; c < 4; c++) {
+                if (corners[c].y < height - 0.6) { continue; }
+                let rx = corners[c].x - m.x;
+                let w = m.vAngle * D2R;
+                let vcy = m.vy + w * rx;
+                if (vcy <= 0) { continue; }
+                let denom = im + rx * rx * ii;
+                let eRest = vcy > FREE_BOUNCE_MIN ? FREE_E : 0;
+                let j = (1 + eRest) * vcy / denom;
+                m.vy -= j * im;
+                m.vAngle -= (j * rx * ii) / D2R;
+            }
+        }
+    }
+    if (m.y + e.hy >= height - 0.5 && gravityEnabled) {
+        let slow = FREE_FRICTION * gravPx() * h;
+        m.vx = abs(m.vx) <= slow ? 0 : m.vx - Math.sign(m.vx) * slow;
+        m.vAngle *= 1 - 0.2 * h;
+    }
+}
+
+function pointInMagnet(m, px, py, margin) {
+    let dx = px - m.x, dy = py - m.y;
+    let lx = dx * cos(-m.angle) - dy * sin(-m.angle);
+    let ly = dx * sin(-m.angle) + dy * cos(-m.angle);
+    return abs(lx) <= m.width / 2 + margin && abs(ly) <= m.height / 2 + margin;
+}
+
+// Overlap test for two rectangles. Returns the push-out direction (pointing from B to A),
+// how deep they overlap and roughly where they touch, or null when apart.
+function rectContact(mA, mB) {
+    let cornersA = mA.getCorners();
+    let cornersB = mB.getCorners();
+    let axes = [
+        { x: cos(mA.angle), y: sin(mA.angle) }, { x: -sin(mA.angle), y: cos(mA.angle) },
+        { x: cos(mB.angle), y: sin(mB.angle) }, { x: -sin(mB.angle), y: cos(mB.angle) }
+    ];
+    let minOverlap = Infinity;
+    let best = null;
+    for (let k = 0; k < 4; k++) {
+        let ax = axes[k];
+        let minA = Infinity, maxA = -Infinity, minB = Infinity, maxB = -Infinity;
+        for (let c = 0; c < 4; c++) {
+            let pa = cornersA[c].x * ax.x + cornersA[c].y * ax.y;
+            let pb = cornersB[c].x * ax.x + cornersB[c].y * ax.y;
+            if (pa < minA) { minA = pa; } if (pa > maxA) { maxA = pa; }
+            if (pb < minB) { minB = pb; } if (pb > maxB) { maxB = pb; }
+        }
+        let overlap = min(maxA, maxB) - max(minA, minB);
+        if (overlap <= 0) { return null; }
+        if (overlap < minOverlap) { minOverlap = overlap; best = ax; }
+    }
+    if ((mA.x - mB.x) * best.x + (mA.y - mB.y) * best.y < 0) { best = { x: -best.x, y: -best.y }; }
+    // Contact points: the corners of each that dig into the other. Two touching faces
+    // meet along a line, so keep the two furthest apart (a single averaged point would
+    // jump about from step to step and make the magnets shiver).
+    let pts = [];
+    for (let c = 0; c < 4; c++) {
+        if (pointInMagnet(mB, cornersA[c].x, cornersA[c].y, 0.5)) { pts.push({ x: cornersA[c].x, y: cornersA[c].y }); }
+        if (pointInMagnet(mA, cornersB[c].x, cornersB[c].y, 0.5)) { pts.push({ x: cornersB[c].x, y: cornersB[c].y }); }
+    }
+    if (pts.length > 2) {
+        let bi = 0, bj = 1, bd = -1;
+        for (let i = 0; i < pts.length; i++) {
+            for (let j = i + 1; j < pts.length; j++) {
+                let d = (pts[i].x - pts[j].x) ** 2 + (pts[i].y - pts[j].y) ** 2;
+                if (d > bd) { bd = d; bi = i; bj = j; }
+            }
+        }
+        pts = [pts[bi], pts[bj]];
+    }
+    if (pts.length === 0) { pts.push({ x: (mA.x + mB.x) / 2, y: (mA.y + mB.y) / 2 }); }
+    return { nx: best.x, ny: best.y, depth: minOverlap, pts: pts };
+}
+
+// Touching magnets: push them apart, then give them an impulse along the contact so
+// they bounce a little (restitution) and rub (friction), spinning if hit off-centre.
+function resolveFreeContacts(magnets, draggedMagnet) {
+    const D2R = Math.PI / 180;
+    for (let i = 0; i < magnets.length; i++) {
+        for (let j = i + 1; j < magnets.length; j++) {
+            let mA = magnets[i], mB = magnets[j];
+            let fixedA = mA.pinned || mA === draggedMagnet;
+            let fixedB = mB.pinned || mB === draggedMagnet;
+            if (fixedA && fixedB) { continue; }
+            let c = rectContact(mA, mB);
+            if (c === null) { continue; }
+            freeTouched.add(mA); freeTouched.add(mB);
+
+            let imA = fixedA ? 0 : 1 / magnetMass(mA), imB = fixedB ? 0 : 1 / magnetMass(mB);
+            let iiA = fixedA ? 0 : 1 / inertiaReal(mA), iiB = fixedB ? 0 : 1 / inertiaReal(mB);
+
+            // Separate them (a little less than the full overlap so they don't jitter).
+            let push = max(c.depth - FREE_SLOP, 0) * FREE_PUSH;
+            let share = imA + imB;
+            mA.x += c.nx * push * imA / share; mA.y += c.ny * push * imA / share;
+            mB.x -= c.nx * push * imB / share; mB.y -= c.ny * push * imB / share;
+            mA.updatePolePositions(); mB.updatePolePositions();
+
+            for (let q = 0; q < c.pts.length; q++) {
+                let px = c.pts[q].x, py = c.pts[q].y;
+                let rAx = px - mA.x, rAy = py - mA.y;
+                let rBx = px - mB.x, rBy = py - mB.y;
+                let wA = mA.vAngle * D2R, wB = mB.vAngle * D2R;
+                // Velocity of each at the contact point, A relative to B.
+                let vx = (mA.vx - wA * rAy) - (mB.vx - wB * rBy);
+                let vy = (mA.vy + wA * rAx) - (mB.vy + wB * rBx);
+                let vn = vx * c.nx + vy * c.ny;
+                let rAn = rAx * c.ny - rAy * c.nx, rBn = rBx * c.ny - rBy * c.nx;
+                let denom = imA + imB + rAn * rAn * iiA + rBn * rBn * iiB;
+                let jn = 0;
+                if (vn < 0) {
+                    let e = vn < -FREE_BOUNCE_MIN ? FREE_E : 0;
+                    jn = -(1 + e) * vn / denom;
+                    applyImpulse(mA, mB, c, jn * c.nx, jn * c.ny, imA, imB, iiA, iiB, rAx, rAy, rBx, rBy);
+                }
+
+                // Friction along the surface, never more than the push between them allows.
+                wA = mA.vAngle * D2R; wB = mB.vAngle * D2R;
+                vx = (mA.vx - wA * rAy) - (mB.vx - wB * rBy);
+                vy = (mA.vy + wA * rAx) - (mB.vy + wB * rBx);
+                let tx = -c.ny, ty = c.nx;
+                let vt = vx * tx + vy * ty;
+                let rAt = rAx * ty - rAy * tx, rBt = rBx * ty - rBy * tx;
+                let denomT = imA + imB + rAt * rAt * iiA + rBt * rBt * iiB;
+                let jt = constrain(-vt / denomT, -FREE_FRICTION * jn, FREE_FRICTION * jn);
+                applyImpulse(mA, mB, c, jt * tx, jt * ty, imA, imB, iiA, iiB, rAx, rAy, rBx, rBy);
+            }
+        }
+    }
+}
+
+function applyImpulse(mA, mB, c, jx, jy, imA, imB, iiA, iiB, rAx, rAy, rBx, rBy) {
+    const R2D = 180 / Math.PI;
+    mA.vx += jx * imA; mA.vy += jy * imA;
+    mB.vx -= jx * imB; mB.vy -= jy * imB;
+    mA.vAngle += (rAx * jy - rAy * jx) * iiA * R2D;
+    mB.vAngle -= (rBx * jy - rBy * jx) * iiB * R2D;
 }
 
 function isOverBtn(btn) {
@@ -1328,9 +1666,11 @@ function draw() {
     drawScenery();
     drawGuidewayRails();
 
+    trackThrowSpeed();
     if (physicsEnabled) {
         updateLinearMotor();
-        updatePhysics(magnets, draggedMagnet);
+        if (isFreeMode()) { stepFreePhysics(magnets, draggedMagnet); }
+        else { updatePhysics(magnets, draggedMagnet); }
         followTrain();
     }
 
@@ -1377,6 +1717,8 @@ function draw() {
     trackBtn.label = FIELD_LABELS[fieldMode];
     drawButton(trackBtn, fieldMode === 2 ? color(245, 245, 245) : fieldMode === 1 ? color(190, 215, 255) : color(220, 235, 255));
 
+    drawGravSlider();
+
     let isPinned = activeMagnet && activeMagnet.pinned;
     pinBtn.label = isPinned ? "Pinned (L)" : "Pin (L)";
     drawButton(pinBtn, isPinned ? color(255, 235, 160) : color(245, 245, 245));
@@ -1403,6 +1745,33 @@ function draw() {
     text(angleLabel, angleBox.x + angleBox.w / 2, angleBox.y + angleBox.h / 2);
 }
 
+// Gravity slider: 0.1x to 3x Earth, on a log scale so the middle is Earth.
+const GRAV_MIN = 0.1, GRAV_MAX = 3;
+function gravTrack() { return { x0: gravSlider.x + 12, x1: gravSlider.x + gravSlider.w - 12, y: gravSlider.y + 17 }; }
+function drawGravSlider() {
+    let g = gravTrack();
+    stroke(40, 40, 40); strokeWeight(1.2);
+    fill(255, 255, 255, 220);
+    rect(gravSlider.x, gravSlider.y, gravSlider.w, gravSlider.h, 5);
+    noStroke(); fill(20, 20, 20); textSize(10.5); textAlign(LEFT, CENTER);
+    text("g " + (G_PX * gravScale * 3600 / 100).toFixed(1) + " m/s²" + (gravityEnabled ? "" : " (off)"), gravSlider.x + 8, gravSlider.y + 8);
+    stroke(120); strokeWeight(2);
+    line(g.x0, g.y, g.x1, g.y);
+    let t = log(gravScale / GRAV_MIN) / log(GRAV_MAX / GRAV_MIN);
+    let kx = g.x0 + t * (g.x1 - g.x0);
+    stroke(40); strokeWeight(1.2);
+    fill(gravityEnabled ? color(255, 190, 90) : color(210));
+    circle(kx, g.y, 10);
+    textAlign(CENTER, CENTER);
+}
+function setGravFromMouse() {
+    let g = gravTrack();
+    let t = constrain((mouseX - g.x0) / (g.x1 - g.x0), 0, 1);
+    let v = GRAV_MIN * pow(GRAV_MAX / GRAV_MIN, t);
+    if (abs(v - 1) < 0.06) { v = 1; }      // snaps to Earth
+    gravScale = v;
+}
+
 function mousePressed() {
     if (gameMode !== "sandbox") {
         levelMousePressed();
@@ -1414,6 +1783,12 @@ function mousePressed() {
 
     if (isOverBtn(uiBtn)) {
         toggleUI();
+        return;
+    }
+
+    if (showUI && isOverBtn(gravSlider)) {
+        draggingGrav = true;
+        setGravFromMouse();
         return;
     }
 
@@ -1518,6 +1893,7 @@ function mousePressed() {
 
 function mouseDragged() {
     if (gameMode !== "sandbox") { return; }
+    if (draggingGrav) { setGravFromMouse(); return; }
     if (rotatingMagnet !== null) {
         let newAngle = atan2(mouseY - rotatingMagnet.y, mouseX - rotatingMagnet.x) + 90;
         rotatingMagnet.setAngle(newAngle);
@@ -1534,7 +1910,30 @@ function mouseDragged() {
     }
 }
 
+// How fast the held magnet is being moved (px per tick), smoothed over the last few frames.
+let throwVx = 0, throwVy = 0, throwLastX = 0, throwLastY = 0, throwHave = false;
+function trackThrowSpeed() {
+    if (!draggedMagnet) { throwHave = false; return; }
+    let ticks = max(min(deltaTime, 50) / (1000 / 60), 0.25);
+    if (throwHave) {
+        let vx = (draggedMagnet.x - throwLastX) / ticks;
+        let vy = (draggedMagnet.y - throwLastY) / ticks;
+        throwVx += (vx - throwVx) * 0.4;
+        throwVy += (vy - throwVy) * 0.4;
+    }
+    throwLastX = draggedMagnet.x; throwLastY = draggedMagnet.y; throwHave = true;
+}
+
 function mouseReleased() {
+    draggingGrav = false;
+    // Let go while moving the mouse and the magnet is thrown with that speed.
+    if (draggedMagnet && physicsEnabled && isFreeMode() && gameMode === "sandbox" && !draggedMagnet.pinned) {
+        let sp = Math.hypot(throwVx, throwVy);
+        let k = sp > FREE_VMAX ? FREE_VMAX / sp : 1;
+        draggedMagnet.vx = throwVx * k;
+        draggedMagnet.vy = throwVy * k;
+    }
+    throwVx = 0; throwVy = 0;
     draggedMagnet = null;
     rotatingMagnet = null;
 }
