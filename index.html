@@ -2064,6 +2064,7 @@ const LV_MAX = 11;          // motor top speed in levels
 const LV_BOOST_MAX = 17;    // top speed on a booster strip
 const LV_AIR_CTRL = 0.12;
 let LV_COIL = 60;           // one car is much lighter than the sandbox train, so the coils are gentler
+const LV_SOFT = 60, LV_FORCE_SCALE = 1.038;   // softening and strength of the level force law
 const LV_MAG_W = 36, LV_MAG_H = 70, LV_SPACING = 52;
 const CAR_W = 92, CAR_H = 56;
 const DEATH_Y = 420;
@@ -2078,6 +2079,30 @@ function getBest(i) {
     return (e && typeof e === "object" && e.rev === LEVELS[i].rev) ? e.t : undefined;
 }
 function setBest(i, t) { bestTimes[i] = { t, rev: LEVELS[i].rev }; saveBestTimes(); }
+// ---------- Ghost: your best run, replayed as a faint car ----------
+// Each level keeps the run that set its best time: the car's position every step
+// (x, y pairs, whole pixels; 99999 = off the track that step). It only counts for the
+// level revision it was recorded on, like the best time itself.
+let ghosts = (() => { try { return JSON.parse(localStorage.getItem("maglevParkourGhost") || "{}"); } catch (e) { return {}; } })();
+let ghostOn = true;
+function getGhost(i) {
+    let g = ghosts[i];
+    return (g && g.rev === LEVELS[i].rev && Array.isArray(g.d) && g.d.length > 4) ? g.d : null;
+}
+function saveGhost(i, data) {
+    ghosts[i] = { rev: LEVELS[i].rev, d: data };
+    try { localStorage.setItem("maglevParkourGhost", JSON.stringify(ghosts)); } catch (e) { }
+}
+function recordGhost(lv) {
+    if (lv.recDone || !lv.started) { return; }
+    if (lv.dead) { lv.rec.push(99999, 99999); }
+    else { lv.rec.push(Math.round(lv.car.x), Math.round(lv.car.y)); }
+    if (lv.done) {
+        lv.recDone = true;
+        // Times set before ghosts existed have no run saved, so the first finish keeps one.
+        if (lv.newBest || !getGhost(lv.index)) { saveGhost(lv.index, lv.rec); }
+    }
+}
 function saveBestTimes() {
     try { localStorage.setItem("maglevParkourBest", JSON.stringify(bestTimes)); } catch (e) { }
 }
@@ -2759,7 +2784,7 @@ function buildLevel(index) {
         index, def, mags: [], blocks: [], signs: [], movers: [], checkpoints: [],
         finishX: def.finish, time: 0, tick: 0, deaths: 0, dead: false, deadTimer: 0,
         done: false, jumpBuf: 0, jumpGrace: 0, coyote: 0, facing: 1, msg: null,
-        particles: [], respawnX: 120, newBest: false
+        particles: [], respawnX: 120, newBest: false, started: false
     };
     let addTrack = (x0, x1, y, kind, floating) => {
         let n = max(1, round((x1 - x0) / LV_SPACING));
@@ -2825,6 +2850,7 @@ function placeCarAt(lv, x) {
     car.y = (top === null ? 0 : top) - TRAIN_RIDE;
     car.vx = 0;
     car.vy = 0;
+    car._px = car.x; car._py = car.y;
     car.updatePolePositions();
     lv.jumpGrace = 0;
     lv.jumpBuf = 0;
@@ -2842,6 +2868,10 @@ function openLevelMenu() {
 function startLevel(i) {
     initLeaderboard();
     LV = buildLevel(i);
+    LV.rec = [];
+    LV.recDone = false;
+    LV.ghost = getGhost(i);
+    levelAccum = 1;
     gameMode = "level";
     camX = LV.car.x - width * 0.35;
     camY = -groundScreenY();
@@ -2906,6 +2936,7 @@ function levelKeyPressed() {
     if (keyCode === ESCAPE) { openLevelMenu(); return false; }
     if (key === "r" || key === "R") { startLevel(LV.index); return false; }
     if (key === "t" || key === "T") { fieldMode = fieldMode === 2 ? 0 : 2; return false; }
+    if (key === "g" || key === "G") { ghostOn = !ghostOn; return false; }
     if (LV.done && (keyCode === ENTER || keyCode === RETURN)) {
         if (LV.index + 1 < LEVELS.length) { startLevel(LV.index + 1); } else { openLevelMenu(); }
         return false;
@@ -2945,8 +2976,19 @@ function levelInput() {
 function levelStep() {
     let lv = LV;
     let car = lv.car;
+    // Remember where everything that moves was, so drawing can blend between steps.
+    car._px = car.x; car._py = car.y;
+    for (const mv of lv.movers) {
+        for (const m of mv.mags) { m._py = m.y; }
+        mv.plate._py = mv.plate.y;
+    }
     lv.tick++;
-    if (!lv.done) { lv.time++; }
+    // The clock starts with your first move, not when the level loads.
+    if (!lv.started && !lv.done) {
+        let first = levelInput();
+        if (first.thrust !== 0 || first.jumpHeld || lv.jumpBuf > 0) { lv.started = true; }
+    }
+    if (!lv.done && lv.started) { lv.time++; }
 
     // Moving platforms
     for (const mv of lv.movers) {
@@ -3026,17 +3068,24 @@ function levelStep() {
     let fxTrack = 0;   // sideways push from the guideway magnets themselves
     let pA = [{ x: car.x1, y: car.y1, s: 1 }, { x: car.x2, y: car.y2, s: -1 }];
     let coilStrength = LV_COIL * (boosting ? 1.8 : 1);
+    // Same pole model as the sandbox: each pole is spread over its end face and softened,
+    // so the car meets the guideway's field the way a real wide magnet does. LV_FORCE_SCALE
+    // is chosen so the ride height over flat track is exactly what it was.
+    let carCharges = faceCharges(car);
     for (const m of near) {
-        let pB = [{ x: m.x1, y: m.y1, s: 1 }, { x: m.x2, y: m.y2, s: -1 }];
-        for (let a = 0; a < 2; a++) {
-            for (let k = 0; k < 2; k++) {
-                let dx = pA[a].x - pB[k].x, dy = pA[a].y - pB[k].y;
-                let dSq = max(dx * dx + dy * dy, 600), d = Math.sqrt(dSq);
-                let f = (pA[a].s * pB[k].s * car.strength * m.strength * forceScale) / dSq;
-                if (m.isTrack) { fxTrack += f * dx / d; } else { fx += f * dx / d; }
-                fy += f * dy / d;
+        let chB = faceCharges(m);
+        let pair = car.strength * m.strength * forceScale * LV_FORCE_SCALE;
+        for (let a = 0; a < carCharges.length; a++) {
+            for (let k = 0; k < chB.length; k++) {
+                let dx = carCharges[a].x - chB[k].x, dy = carCharges[a].y - chB[k].y;
+                let r2 = dx * dx + dy * dy + LV_SOFT;
+                let kf = (carCharges[a].q * chB[k].q * pair) / (r2 * Math.sqrt(r2));
+                if (m.isTrack) { fxTrack += kf * dx; } else { fx += kf * dx; }
+                fy += kf * dy;
             }
-            if (m.isTrack && m.coil !== 0 && !input.brake) {
+        }
+        if (m.isTrack && m.coil !== 0 && !input.brake) {
+            for (let a = 0; a < 2; a++) {
                 let dx = pA[a].x - m.x1, dy = pA[a].y - m.y1;
                 let dSq = max(dx * dx + dy * dy, 600), d = Math.sqrt(dSq);
                 let f = (pA[a].s * Math.sign(m.coil) * car.strength * coilStrength * abs(m.coil) * forceScale) / dSq;
@@ -3151,6 +3200,7 @@ function respawnCar() {
 }
 
 // ---------- Drawing ----------
+let levelAccum = 1, levelAlpha = 1;
 function drawLevelMode() {
     uiRects = [];
     if (gameMode !== "lb") { lbShowLink(false); }
@@ -3158,21 +3208,41 @@ function drawLevelMode() {
     if (gameMode === "lb") { drawLeaderboard(); return; }
     lbShowInput(false);
     let lv = LV;
-    if (lv.dead) {
-        lv.tick++;
-        lv.time++;
-        if (--lv.deadTimer <= 0) { respawnCar(); }
-    } else {
-        levelStep();
+    // The game runs on a fixed 60 steps a second, whatever the screen's refresh rate.
+    let elapsed = min(deltaTime, 100) / (1000 / 60);
+    if (abs(elapsed - 1) < 0.12) { elapsed = 1; }
+    levelAccum += elapsed;
+    let guard = 0;
+    while (levelAccum >= 1 && guard < 4) {
+        levelAccum -= 1;
+        guard++;
+        if (lv.dead) {
+            lv.tick++;
+            lv.time++;
+            if (--lv.deadTimer <= 0) { respawnCar(); }
+        } else {
+            levelStep();
+        }
+        recordGhost(lv);
     }
+    if (guard === 4) { levelAccum = 0; }
+
+    // On a 60 Hz screen each frame is exactly one step. On faster (or slower) screens the
+    // frame falls between two steps, so draw everything blended between them.
+    let alpha = elapsed === 1 ? 1 : constrain(levelAccum, 0, 1);
+    levelAlpha = alpha;
+    let undo = levelInterp(lv, alpha);
 
     // Camera: car a third of the way across, looking ahead in the direction of travel;
-    // the ground stays near the bottom unless the car climbs high.
+    // the ground stays near the bottom unless the car climbs high. (Eased by real elapsed
+    // time, so it feels the same at any refresh rate.)
     let car = lv.car;
+    let camK = 1 - pow(0.85, min(deltaTime, 100) / (1000 / 60));
+    let camKY = 1 - pow(0.88, min(deltaTime, 100) / (1000 / 60));
     if (!lv.dead) {
-        camX = lerp(camX, car.x - width * 0.35 + car.vx * 10, 0.15);
+        camX = lerp(camX, car.x - width * 0.35 + car.vx * 10, camK);
         let camY0 = -groundScreenY();
-        camY = lerp(camY, min(camY0, car.y - height * 0.38), 0.12);
+        camY = lerp(camY, min(camY0, car.y - height * 0.38), camKY);
     }
 
     background(230, 240, 250);
@@ -3183,10 +3253,44 @@ function drawLevelMode() {
     let view = { l: camX, r: camX + width, t: camY, b: camY + height };
     drawLevelWorld(view);
     pop();
+    levelUninterp(undo);
 
     drawLevelHUD();
     drawTouchControls();
     if (lv.done) { drawFinishPanel(); }
+}
+
+// Blend the moving things (the car and lifts) between their last two steps for drawing.
+function levelInterp(lv, a) {
+    let undo = [];
+    let car = lv.car;
+    if (car._px !== undefined && !lv.dead && a < 1) {
+        undo.push([car, car.x, car.y]);
+        car.x = lerp(car._px, car.x, a);
+        car.y = lerp(car._py, car.y, a);
+        car.updatePolePositions();
+    }
+    if (a < 1) {
+        for (const mv of lv.movers) {
+            for (const m of mv.mags) {
+                if (m._py === undefined) { continue; }
+                undo.push([m, m.x, m.y]);
+                m.y = lerp(m._py, m.y, a);
+                m.updatePolePositions();
+            }
+            if (mv.plate._py !== undefined) {
+                undo.push([mv.plate, mv.plate.x, mv.plate.y]);
+                mv.plate.y = lerp(mv.plate._py, mv.plate.y, a);
+            }
+        }
+    }
+    return undo;
+}
+function levelUninterp(undo) {
+    for (const u of undo) {
+        u[0].x = u[1]; u[0].y = u[2];
+        if (u[0].updatePolePositions) { u[0].updatePolePositions(); }
+    }
 }
 
 function drawLevelWorld(view) {
@@ -3340,6 +3444,28 @@ function drawLevelWorld(view) {
     }
     drawCoilOutlines(onScreen);
 
+    // your best run, as a faint car
+    if (ghostOn && lv.ghost) {
+        let idx = max(0, lv.time - 1);         // the step the car is drawn at
+        let n = lv.ghost.length / 2;
+        if (idx >= 0 && idx < n && lv.ghost[idx * 2] !== 99999) {
+            let gx = lv.ghost[idx * 2], gy = lv.ghost[idx * 2 + 1];
+            if (idx > 0 && lv.ghost[idx * 2 - 2] !== 99999 && levelAlpha < 1) {
+                gx = lerp(lv.ghost[idx * 2 - 2], gx, levelAlpha);
+                gy = lerp(lv.ghost[idx * 2 - 1], gy, levelAlpha);
+            }
+            stroke(60, 90, 190, 150);
+            strokeWeight(1.5);
+            fill(110, 140, 235, 70);
+            rect(gx - CAR_W / 2, gy - CAR_H / 2, CAR_W, CAR_H, 6);
+            noStroke();
+            fill(60, 90, 190, 170);
+            textSize(11);
+            textAlign(CENTER, CENTER);
+            text("BEST", gx, gy - CAR_H / 2 - 9);
+        }
+    }
+
     // the car
     if (!lv.dead) {
         lv.car.draw(false, false, false);
@@ -3397,6 +3523,28 @@ function drawLevelHUD() {
     let best = getBest(lv.index);
     text("Time " + fmtTime(lv.time) + (best !== undefined ? "    Best " + fmtTime(best) : ""), 22, 49);
     text("Falls " + lv.deaths + "    Speed " + nf(abs(lv.car.vx) * 0.6, 1, 1) + " m/s", 22, 67);
+
+    if (!lv.started && !lv.done) {
+        textSize(20);
+        textAlign(CENTER, CENTER);
+        let msg = isTouchDevice ? "Press ▶ or jump to start" : "Press → or Space to start the clock";
+        let tw = textWidth(msg) + 36;
+        fill(255, 255, 255, 235);
+        stroke(40);
+        strokeWeight(1.2);
+        rect(width / 2 - tw / 2, 100, tw, 42, 8);
+        noStroke();
+        fill(20);
+        text(msg, width / 2, 121);
+    }
+
+    if (lv.ghost) {
+        noStroke();
+        fill(60, 90, 190, ghostOn ? 230 : 120);
+        textSize(11.5);
+        textAlign(LEFT, CENTER);
+        text(ghostOn ? "Ghost: your best run (G to hide)" : "Ghost hidden (G to show)", 14, 96);
+    }
 
     addButton(width - 108, 12, 96, 30, "Levels (Esc)", color(255, 205, 120), openLevelMenu);
     addButton(width - 214, 12, 98, 30, "Restart (R)", color(255, 255, 255), () => startLevel(lv.index));
